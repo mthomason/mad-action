@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: export
           document: fixtures/London.portable.mad
@@ -57,7 +57,7 @@ jobs:
           --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: refresh
           document: reports/employees.mad
@@ -66,10 +66,24 @@ jobs:
           database: employees
           username: root
           password: ${{ secrets.DB_PASSWORD }}
+          endpoint-sha256: ${{ vars.MAD_ENDPOINT_SHA256 }}
           rows: '50'
 ```
 
 `host.docker.internal`はActionのコンテナ内から見たランナーのループバックアドレスであり、Actionが自動的にこのホストマッピングを追加します。なお、ドキュメント側には接続先データベースと一致するスキーマとクエリが必要です。MADリポジトリ内のMySQLフィクスチャ（`CLI/Fixtures/MySQL.employees.mad`）が実動サンプルとなっており、`MADMySQL/TestDatabase/mysql-test-db.sh`がそのクエリ対象である`employees`サンプルデータをシードします。
+
+ステージ1.2以降、エンジンは固定されたエンドポイントに対してのみ標準入力のパスワードを受け付けるため、認証情報には`endpoint-sha256`（ソースエンドポイントのフィンガープリント）が必要です。Actionが到達するエンドポイントを名指すバインディングファイルから一度だけ計算し、その結果をリポジトリ変数として保存します：
+
+```sh
+cat > sources.json <<'JSON'
+{"employees":{"driver":"mysql","host":"host.docker.internal","port":3306,"database":"employees","transport":"verify-full"}}
+JSON
+mad sources show employees --bindings sources.json --json | jq -r .fingerprint
+```
+
+Actionは`{"user":...,"password":...}`をCLIの標準入力に書き込みます。パスワードが引数リストやプロセス一覧に現れることはなく、エンジンは異なるエンドポイントへの解放を拒否します。
+
+Actionは`v2`です。`v1`はパスワードを引数で渡していたため、ステージ1.2のエンジンは拒否します。`@v1`を固定して認証情報を供給するワークフローは、`@v2`に移行し、`endpoint-sha256`を追加する必要があります。
 
 PostgreSQLの例：
 
@@ -89,7 +103,7 @@ PostgreSQLの例：
           --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: refresh
           document: reports/chinook-pg.mad
@@ -98,13 +112,14 @@ PostgreSQLの例：
           database: chinook
           username: postgres
           password: ${{ secrets.DB_PASSWORD }}
+          endpoint-sha256: ${{ vars.MAD_ENDPOINT_SHA256 }}
 ```
 
 MADリポジトリ内のPostgreSQLフィクスチャ（`CLI/Fixtures/Postgres.chinook.mad`）が実動サンプルであり、`MADPostgres/TestDatabase/postgres-test-db.sh`がそのクエリ対象である`chinook`サンプルデータをシードします。
 
 ## 認証情報の扱い
 
-`.mad`フォーマットは意図的にソースデータベースの認証情報をドキュメント外に分離しています。アプリは認証情報をキーチェーンに保存し、ドキュメントのストアには接続定義のみを保持します。CI環境ではワークフローが`${{ secrets.* }}`から認証情報を供給するため、ドキュメント自体はクリーンなまま安全にリポジトリへコミットできます。コンパニオンファイルとキーチェーンの分離については[フォーマット仕様書 第5章](https://github.com/mthomason/MAD/blob/master/docs/05-companion-files.md)を参照してください。ワークフローファイルや`.mad`内にパスワードを直接書き込まず、必ずリポジトリまたは環境のSecretを使用してください。
+`.mad`フォーマットは意図的にソースデータベースの認証情報をドキュメント外に分離しています。アプリは認証情報をプラットフォームの認証情報ストアまたはサービスマップに保存し、ドキュメントのストアには接続定義のみを保持します。CI環境ではActionが`${{ secrets.* }}`から認証情報を読み取り、1回の実行のために標準入力でエンジンに渡し、`endpoint-sha256`に固定します。ドキュメント自体はクリーンなまま安全にリポジトリへコミットできます。コンパニオンファイルとキーチェーンの分離については[フォーマット仕様書 第5章](https://github.com/mthomason/MAD/blob/master/docs/05-companion-files.md)を参照してください。ワークフローファイルや`.mad`内にパスワードを直接書き込まず、必ずリポジトリまたは環境のSecretを使用してください。
 
 `host`、`port`、および`database`はサーバー型データベースのドキュメントに適用されます。SQLiteベースのドキュメントはサーバー接続を持たずこれらの指定を拒否するため、同梱フィクスチャでは未設定のままにしてください。
 
@@ -117,14 +132,15 @@ MADリポジトリ内のPostgreSQLフィクスチャ（`CLI/Fixtures/Postgres.ch
 | `format` | いいえ | `html` | `html`、`html-flow`、`text`、`csv`、`json`、`json-report`、または`pdf`。PDFはLinuxイメージでは拒否されます。 |
 | `out-dir` | いいえ | `mad-output` | `export`の出力先となるワークスペース相対ディレクトリ。ファイル名は`report.<ext>`になります。 |
 | `username` | いいえ | — | ソースデータベースのユーザー名。Secretを渡してください。 |
-| `password` | いいえ | — | ソースデータベースのパスワード。Secretを渡してください。 |
+| `password` | いいえ | — | ソースデータベースのパスワード。Secretを渡してください。標準入力で渡され、引数には決して現れません。 |
+| `endpoint-sha256` | `username`とともに | — | 認証情報が解放されるソースエンドポイントのフィンガープリント。 |
 | `host` | いいえ | 保存されたホスト | ソースデータベースのホスト名の上書き指定。 |
 | `port` | いいえ | 保存されたポート | ソースデータベースのポート番号の上書き指定。 |
 | `database` | いいえ | 保存された名前 | ソースデータベース名の上書き指定。 |
-| `rows` | いいえ | 全行 | 指定した行数で取得を停止します（`refresh`）。 |
+| `rows` | いいえ | 全行 | 指定した行数で取得を停止します（`refresh`）。行数を制限した更新はプレビューであり、レポートの公開済み世代を置き換えません。 |
 | `image` | いいえ | `ghcr.io/mthomason/mad:latest` | 高度な設定：エンジンビルドのタグを固定します。 |
 
-`@v1`はActionのメジャーバージョンタグであり、`:latest`はエンジンの最新タグです。通常の実行では最新のエンジンが使用されます。エンジンの再現性を固定したい場合は`image:`に短縮SHAタグを指定し、ラッパー自体も固定したい場合はActionをコミットハッシュでピン留めしてください。
+`@v2`はActionのメジャーバージョンタグであり、`:latest`はエンジンの最新タグです。通常の実行では最新のエンジンが使用されます。エンジンの再現性を固定したい場合は`image:`に短縮SHAタグを指定し、ラッパー自体も固定したい場合はActionをコミットハッシュでピン留めしてください。
 
 ## ライセンス
 

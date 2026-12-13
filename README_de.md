@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: export
           document: fixtures/London.portable.mad
@@ -67,7 +67,7 @@ jobs:
           --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: refresh
           document: reports/employees.mad
@@ -76,6 +76,7 @@ jobs:
           database: employees
           username: root
           password: ${{ secrets.DB_PASSWORD }}
+          endpoint-sha256: ${{ vars.MAD_ENDPOINT_SHA256 }}
           rows: '50'
 ```
 
@@ -85,6 +86,27 @@ trotzdem das Schema und die Abfrage, die zur Datenbank passen, gegen die es
 läuft — das MySQL-Fixture im MAD-Repository (`CLI/Fixtures/MySQL.employees.mad`)
 ist ein ausgearbeitetes Beispiel, und `MADMySQL/TestDatabase/mysql-test-db.sh`
 legt das `employees`-Beispiel an, das es abfragt.
+
+Seit Stage 1.2 akzeptiert die Engine ein Kennwort auf der Standardeingabe nur für
+einen gepinnten Endpunkt, daher braucht eine Anmeldeinformation `endpoint-sha256`:
+den Fingerabdruck des Quellenendpunkts. Berechnen Sie ihn einmal aus einer
+Bindungsdatei, die den Endpunkt nennt, den die Action erreichen wird, und speichern
+Sie die Antwort als Repository-Variable:
+
+```sh
+cat > sources.json <<'JSON'
+{"employees":{"driver":"mysql","host":"host.docker.internal","port":3306,"database":"employees","transport":"verify-full"}}
+JSON
+mad sources show employees --bindings sources.json --json | jq -r .fingerprint
+```
+
+Die Action schreibt `{"user":...,"password":...}` auf die Standardeingabe der CLI.
+Das Kennwort erscheint nie in einer Argumentliste oder einer Prozessliste, und die
+Engine weigert sich, es an einen anderen Endpunkt freizugeben.
+
+Die Action ist `v2`. `v1` übergab das Kennwort in einem Argument, was die
+Stage-1.2-Engine verweigert; ein Workflow, der `@v1` pinnt und Zugangsdaten
+liefert, muss auf `@v2` wechseln und `endpoint-sha256` hinzufügen.
 
 Ein PostgreSQL-Beispiel:
 
@@ -104,7 +126,7 @@ Ein PostgreSQL-Beispiel:
           --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: refresh
           document: reports/chinook-pg.mad
@@ -113,6 +135,7 @@ Ein PostgreSQL-Beispiel:
           database: chinook
           username: postgres
           password: ${{ secrets.DB_PASSWORD }}
+          endpoint-sha256: ${{ vars.MAD_ENDPOINT_SHA256 }}
 ```
 
 Das PostgreSQL-Fixture im MAD-Repository (`CLI/Fixtures/Postgres.chinook.mad`) ist
@@ -122,9 +145,11 @@ legt das `chinook`-Beispiel an, das es abfragt.
 ## Zugangsdaten
 
 Das `.mad`-Format hält die Zugangsdaten der Quelldatenbank bewusst aus dem
-Dokument heraus: Die App speichert sie im iOS-Schlüsselbund, und der Speicher
-enthält nur die Verbindungsdefinition. In CI liefert der Workflow sie aus
-`${{ secrets.* }}`; das Dokument bleibt sauber und kann eingecheckt werden.
+Dokument heraus: Die App speichert sie im Anmeldeinformationsspeicher der Plattform
+oder einer Service-Map, und der Speicher enthält nur die Verbindungsdefinition. In
+CI liest die Action sie aus `${{ secrets.* }}` und übergibt sie der Engine für einen
+Lauf auf der Standardeingabe, an `endpoint-sha256` gepinnt; das Dokument bleibt
+sauber und kann eingecheckt werden.
 [Kapitel 5 des Formats](https://github.com/mthomason/MAD/blob/master/docs/05-companion-files.md)
 erklärt die Aufteilung zwischen Begleitdateien und Schlüsselbund. Legen Sie
 niemals ein Kennwort in eine Workflow-Datei oder eine `.mad`-Datei; verwenden Sie
@@ -143,14 +168,15 @@ Sie sie also für das eingecheckte Fixture ungesetzt.
 | `format` | nein | `html` | `html`, `html-flow`, `text`, `csv`, `json`, `json-report` oder `pdf`. PDF wird vom Linux-Image verweigert. |
 | `out-dir` | nein | `mad-output` | Workspace-relatives Verzeichnis für `export`; die Datei heißt `report.<ext>`. |
 | `username` | nein | — | Benutzername der Quelldatenbank. Übergeben Sie ein Secret. |
-| `password` | nein | — | Kennwort der Quelldatenbank. Übergeben Sie ein Secret. |
+| `password` | nein | — | Kennwort der Quelldatenbank. Übergeben Sie ein Secret; es reist auf der Standardeingabe, nie in einem Argument. |
+| `endpoint-sha256` | mit `username` | — | Der Fingerabdruck des Quellenendpunkts, an den die Anmeldeinformation freigegeben wird. |
 | `host` | nein | gespeicherter Host | Host-Überschreibung der Quelldatenbank. |
 | `port` | nein | gespeicherter Port | Port-Überschreibung der Quelldatenbank. |
 | `database` | nein | gespeicherter Name | Namensüberschreibung der Quelldatenbank. |
-| `rows` | nein | alle | Nach dieser Anzahl Zeilen aufhören (`refresh`). |
+| `rows` | nein | alle | Nach dieser Anzahl Zeilen aufhören (`refresh`). Eine begrenzte Aktualisierung ist eine Vorschau: Sie ersetzt nicht die veröffentlichte Generation des Berichts. |
 | `image` | nein | `ghcr.io/mthomason/mad:latest` | Fortgeschritten: einen Engine-Build fixieren. |
 
-`@v1` ist der bewegliche Major-Tag der Action und `:latest` der der Engine; ein
+`@v2` ist der bewegliche Major-Tag der Action und `:latest` der der Engine; ein
 Lauf verwendet die neueste Engine. Fixieren Sie `image:` auf einen Short-SHA-Tag
 für eine reproduzierbare Engine und die Action auf einen Commit, wenn auch der
 Wrapper eingefroren sein soll.

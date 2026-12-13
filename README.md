@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: export
           document: fixtures/London.portable.mad
@@ -65,7 +65,7 @@ jobs:
           --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: refresh
           document: reports/employees.mad
@@ -74,6 +74,7 @@ jobs:
           database: employees
           username: root
           password: ${{ secrets.DB_PASSWORD }}
+          endpoint-sha256: ${{ vars.MAD_ENDPOINT_SHA256 }}
           rows: '50'
 ```
 
@@ -83,6 +84,26 @@ the schema and query that match the database it runs against — the MySQL
 fixture in the MAD repository (`CLI/Fixtures/MySQL.employees.mad`) is a worked
 example, and `MADMySQL/TestDatabase/mysql-test-db.sh` seeds the `employees`
 sample it queries.
+
+Since Stage 1.2 the engine accepts a password on standard input only for a
+pinned endpoint, so a credential needs `endpoint-sha256`: the source endpoint's
+fingerprint. Compute it once from a bindings file that names the endpoint the
+action will reach, and store the answer as a repository variable:
+
+```sh
+cat > sources.json <<'JSON'
+{"employees":{"driver":"mysql","host":"host.docker.internal","port":3306,"database":"employees","transport":"verify-full"}}
+JSON
+mad sources show employees --bindings sources.json --json | jq -r .fingerprint
+```
+
+The action writes `{"user":...,"password":...}` to the CLI's standard input.
+The password never appears in an argument list or a process listing, and the
+engine refuses to release it to a different endpoint.
+
+The action is `v2`. `v1` passed the password in an argument, which the Stage 1.2
+engine refuses; a workflow that pins `@v1` and supplies credentials must move to
+`@v2` and add `endpoint-sha256`.
 
 A PostgreSQL example:
 
@@ -102,7 +123,7 @@ A PostgreSQL example:
           --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: refresh
           document: reports/chinook-pg.mad
@@ -111,6 +132,7 @@ A PostgreSQL example:
           database: chinook
           username: postgres
           password: ${{ secrets.DB_PASSWORD }}
+          endpoint-sha256: ${{ vars.MAD_ENDPOINT_SHA256 }}
 ```
 
 The PostgreSQL fixture in the MAD repository
@@ -121,9 +143,11 @@ queries.
 ## Credentials
 
 The `.mad` format deliberately keeps the source-database credentials out of
-the document: the app stores them in the iOS keychain, and the store holds only
-the connection definition. In CI the workflow supplies them from
-`${{ secrets.* }}`; the document stays clean and can be committed.
+the document: the app stores them in the platform credential store or a
+service map, and the store holds only the connection definition. In CI the
+action reads them from `${{ secrets.* }}` and passes them to the engine on
+standard input for one run, pinned to `endpoint-sha256`; the document stays
+clean and can be committed.
 [Chapter 5 of the format](https://github.com/mthomason/MAD/blob/master/docs/05-companion-files.md)
 explains the companion-file and keychain split. Never put a password in a
 workflow file or a `.mad`; use a repository or environment secret.
@@ -141,14 +165,15 @@ them unset for the checked-in fixture.
 | `format` | no | `html` | `html`, `html-flow`, `text`, `csv`, `json`, `json-report`, or `pdf`. PDF is refused by the Linux image. |
 | `out-dir` | no | `mad-output` | Workspace-relative directory for `export`; the file is `report.<ext>`. |
 | `username` | no | — | Source-database user name. Pass a secret. |
-| `password` | no | — | Source-database password. Pass a secret. |
+| `password` | no | — | Source-database password. Pass a secret; it travels on standard input, never in an argument. |
+| `endpoint-sha256` | with `username` | — | The source endpoint fingerprint the credential is released to. |
 | `host` | no | stored host | Source-database host override. |
 | `port` | no | stored port | Source-database port override. |
 | `database` | no | stored name | Source-database name override. |
-| `rows` | no | all | Stop after this many rows (`refresh`). |
+| `rows` | no | all | Stop after this many rows (`refresh`). A capped refresh is a preview: it does not replace the report's published generation. |
 | `image` | no | `ghcr.io/mthomason/mad:latest` | Advanced: pin an engine build. |
 
-`@v1` is the action's moving major tag and `:latest` is the engine's; a run
+`@v2` is the action's moving major tag and `:latest` is the engine's; a run
 uses the newest engine. Pin `image:` to a short-sha tag for a reproducible
 engine, and pin the action to a commit if you need the wrapper frozen too.
 

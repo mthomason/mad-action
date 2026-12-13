@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: export
           document: fixtures/London.portable.mad
@@ -65,7 +65,7 @@ jobs:
           --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: refresh
           document: reports/employees.mad
@@ -74,6 +74,7 @@ jobs:
           database: employees
           username: root
           password: ${{ secrets.DB_PASSWORD }}
+          endpoint-sha256: ${{ vars.MAD_ENDPOINT_SHA256 }}
           rows: '50'
 ```
 
@@ -83,6 +84,26 @@ el esquema y la consulta que coincidan con la base de datos contra la que se eje
 del repositorio MAD (`CLI/Fixtures/MySQL.employees.mad`) es un ejemplo resuelto, y
 `MADMySQL/TestDatabase/mysql-test-db.sh` siembra la muestra `employees`
 que consulta.
+
+Desde la Etapa 1.2, el motor solo acepta una contraseña en la entrada estándar para un
+extremo fijado, así que una credencial necesita `endpoint-sha256`: la huella del
+extremo de origen. Calcúlela una vez desde un archivo de vinculaciones que nombre el extremo
+al que llegará la acción, y guarde la respuesta como una variable de repositorio:
+
+```sh
+cat > sources.json <<'JSON'
+{"employees":{"driver":"mysql","host":"host.docker.internal","port":3306,"database":"employees","transport":"verify-full"}}
+JSON
+mad sources show employees --bindings sources.json --json | jq -r .fingerprint
+```
+
+La acción escribe `{"user":...,"password":...}` en la entrada estándar de la CLI.
+La contraseña nunca aparece en una lista de argumentos ni en un listado de procesos, y el
+motor se niega a liberarla a un extremo distinto.
+
+La acción es `v2`. `v1` pasaba la contraseña en un argumento, que el motor de la Etapa 1.2
+rechaza; un flujo de trabajo que fija `@v1` y suministra credenciales debe pasar a
+`@v2` y añadir `endpoint-sha256`.
 
 Un ejemplo de PostgreSQL:
 
@@ -102,7 +123,7 @@ Un ejemplo de PostgreSQL:
           --health-retries=10
     steps:
       - uses: actions/checkout@v4
-      - uses: mthomason/mad-action@v1
+      - uses: mthomason/mad-action@v2
         with:
           command: refresh
           document: reports/chinook-pg.mad
@@ -111,6 +132,7 @@ Un ejemplo de PostgreSQL:
           database: chinook
           username: postgres
           password: ${{ secrets.DB_PASSWORD }}
+          endpoint-sha256: ${{ vars.MAD_ENDPOINT_SHA256 }}
 ```
 
 La fixture de PostgreSQL del repositorio MAD
@@ -121,9 +143,11 @@ consulta.
 ## Credenciales
 
 El formato `.mad` mantiene deliberadamente las credenciales de la base de datos de origen fuera
-del documento: la aplicación las guarda en el llavero de iOS, y el almacén solo contiene
-la definición de la conexión. En CI, el flujo de trabajo las proporciona desde
-`${{ secrets.* }}`; el documento permanece limpio y se puede incluir en el repositorio.
+del documento: la aplicación las guarda en el almacén de credenciales de la plataforma o en un
+mapa de servicio, y el almacén solo contiene la definición de la conexión. En CI, la
+acción las lee de `${{ secrets.* }}` y las pasa al motor en la
+entrada estándar para una ejecución, fijadas a `endpoint-sha256`; el documento permanece
+limpio y se puede incluir en el repositorio.
 [El capítulo 5 del formato](https://github.com/mthomason/MAD/blob/master/docs/05-companion-files.md)
 explica la separación entre archivos complementarios y llavero. Nunca ponga una contraseña en un
 archivo de flujo de trabajo ni en un `.mad`; use un secreto de repositorio o de entorno.
@@ -141,14 +165,15 @@ sin definir para la fixture incluida en el repositorio.
 | `format` | no | `html` | `html`, `html-flow`, `text`, `csv`, `json`, `json-report` o `pdf`. La imagen de Linux rechaza PDF. |
 | `out-dir` | no | `mad-output` | Directorio relativo al espacio de trabajo para `export`; el archivo es `report.<ext>`. |
 | `username` | no | — | Nombre de usuario de la base de datos de origen. Pase un secreto. |
-| `password` | no | — | Contraseña de la base de datos de origen. Pase un secreto. |
+| `password` | no | — | Contraseña de la base de datos de origen. Pase un secreto; viaja por la entrada estándar, nunca en un argumento. |
+| `endpoint-sha256` | con `username` | — | La huella del extremo de origen al que se libera la credencial. |
 | `host` | no | host almacenado | Sobrescritura del host de la base de datos de origen. |
 | `port` | no | puerto almacenado | Sobrescritura del puerto de la base de datos de origen. |
 | `database` | no | nombre almacenado | Sobrescritura del nombre de la base de datos de origen. |
-| `rows` | no | todas | Detenerse después de este número de filas (`refresh`). |
+| `rows` | no | todas | Detenerse después de este número de filas (`refresh`). Una actualización limitada es una vista previa: no reemplaza la generación publicada del informe. |
 | `image` | no | `ghcr.io/mthomason/mad:latest` | Avanzado: fija una compilación del motor. |
 
-`@v1` es la etiqueta mayor de la acción, que se va moviendo, y `:latest` la del motor; una ejecución
+`@v2` es la etiqueta mayor de la acción, que se va moviendo, y `:latest` la del motor; una ejecución
 usa el motor más reciente. Fije `image:` a una etiqueta de SHA corto para un motor
 reproducible, y fije la acción a un commit si necesita que el envoltorio también quede congelado.
 

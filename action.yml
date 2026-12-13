@@ -34,6 +34,9 @@ inputs:
   password:
     description: 'Source-database password. Pass a secret, never a literal.'
     required: false
+  endpoint-sha256:
+    description: 'The source endpoint fingerprint a redirected credential may be released to. Required with username/password; see the README.'
+    required: false
   host:
     description: 'Source-database host override. Defaults to the host stored in the .mad.'
     required: false
@@ -62,6 +65,7 @@ runs:
         MAD_OUT_DIR: ${{ inputs['out-dir'] }}
         MAD_USERNAME: ${{ inputs.username }}
         MAD_PASSWORD: ${{ inputs.password }}
+        MAD_ENDPOINT_SHA256: ${{ inputs['endpoint-sha256'] }}
         MAD_HOST: ${{ inputs.host }}
         MAD_PORT: ${{ inputs.port }}
         MAD_DATABASE: ${{ inputs.database }}
@@ -105,15 +109,23 @@ runs:
         esac
         mkdir -p "${workspace}/${out_dir}"
 
-        args=(mad "${MAD_COMMAND}" "/docs/${MAD_DOCUMENT}" --no-keychain)
+        args=(mad "${MAD_COMMAND}" "/docs/${MAD_DOCUMENT}")
+        use_stdin=0
 
         if [[ -n "${MAD_USERNAME}" ]]; then
           if [[ -z "${MAD_PASSWORD}" ]]; then
             echo "::error::username was set without password; pass both from secrets."
             exit 2
           fi
+          if [[ -z "${MAD_ENDPOINT_SHA256}" ]]; then
+            echo "::error::username/password need endpoint-sha256; the engine releases a redirected credential only to a pinned endpoint."
+            exit 2
+          fi
           echo "::add-mask::${MAD_PASSWORD}"
-          args+=(--credentials "${MAD_USERNAME}:${MAD_PASSWORD}")
+          # One-use stdin, pinned to the endpoint: the password never appears in
+          # an argument list or a process listing.
+          args+=(--credentials-stdin --expect-endpoint "${MAD_ENDPOINT_SHA256}")
+          use_stdin=1
         elif [[ -n "${MAD_PASSWORD}" ]]; then
           echo "::error::password was set without username; pass both from secrets."
           exit 2
@@ -148,9 +160,14 @@ runs:
           args+=(--format "${format}" --out "/out/report.${extension}")
         fi
 
-        docker run --rm \
-          --add-host=host.docker.internal:host-gateway \
-          -v "${workspace}:/docs" \
-          -v "${workspace}/${out_dir}:/out" \
-          "${MAD_IMAGE}" \
-          "${args[@]}"
+        docker_args=(--rm
+          --add-host=host.docker.internal:host-gateway
+          -v "${workspace}:/docs"
+          -v "${workspace}/${out_dir}:/out")
+        if [[ "${use_stdin}" -eq 1 ]]; then
+          docker_args+=(-i)
+          printf '{"user":"%s","password":"%s"}\n' "${MAD_USERNAME}" "${MAD_PASSWORD}" \
+            | docker run "${docker_args[@]}" "${MAD_IMAGE}" "${args[@]}"
+        else
+          docker run "${docker_args[@]}" "${MAD_IMAGE}" "${args[@]}"
+        fi
